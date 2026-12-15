@@ -52,4 +52,8 @@ jobs:
         pip install --upgrade cypari2
       if: matrix.os == 'ubuntu-latest'
     - name: Test
+      if: matrix.os != 'ubuntu-24.04-riscv'
+      run: uv run --no-editable meson test --print-errorlogs -C builddir
+    - name: Test
+      if: matrix.os == 'ubuntu-24.04-riscv'
       run: uv run --no-editable meson test --print-errorlogs --timeout-multiplier 10 -C builddir

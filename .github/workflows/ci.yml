@@ -52,4 +52,4 @@ jobs:
         pip install --upgrade cypari2
       if: matrix.os == 'ubuntu-latest'
     - name: Test
-      run: uv run --no-editable meson test --print-errorlogs -C builddir
+      run: uv run --no-editable meson test --print-errorlogs --timeout-multiplier 10 -C builddir

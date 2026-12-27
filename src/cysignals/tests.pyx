@@ -33,7 +33,7 @@ from libc.signal cimport (SIGHUP, SIGINT, SIGABRT, SIGILL, SIGSEGV,
         SIGFPE, SIGBUS, SIGQUIT)
 from libc.stdlib cimport abort
 from libc.errno cimport errno
-from posix.signal cimport sigaltstack, stack_t, SS_ONSTACK
+from posix.signal cimport sigaltstack, stack_t, SS_ONSTACK, SS_DISABLE
 
 from cpython cimport PyErr_SetString
 
@@ -1307,3 +1307,88 @@ cdef void* func_thread_sig_block(void* ignored) noexcept with gil:
             PyErr_SetString(RuntimeError, "sig_block() is not thread-safe")
             sig_error()
         sig_unblock()
+
+
+########################################################################
+# Test repeated initialization                                         #
+########################################################################
+
+def test_init_cysignals_memory(long n=5000):
+    """
+    Test that calling ``init_cysignals()`` repeatedly does not leak
+    memory and that signals are still handled afterwards. This used to
+    leak about 16 KiB of resident memory per call.
+
+    Return whether the peak memory usage increased by less than 4 KiB
+    per call.
+
+    TESTS::
+
+        >>> from cysignals.tests import *
+        >>> test_init_cysignals_memory()
+        True
+        >>> test_sig_on()
+        KeyboardInterrupt()
+        >>> test_stack_overflow()
+        Traceback (most recent call last):
+        ...
+        cysignals.signals.SignalError: Segmentation fault
+
+    """
+    from resource import getrusage, RUSAGE_SELF
+    from .signals import init_cysignals
+
+    before = getrusage(RUSAGE_SELF).ru_maxrss
+    for _ in range(n):
+        init_cysignals()
+    increase = getrusage(RUSAGE_SELF).ru_maxrss - before
+    if sys.platform != "darwin":
+        increase *= 1024  # KiB, but bytes on macOS
+    return increase < 4096 * n
+
+
+cdef size_t alt_stack_address() except? 0:
+    """
+    Return the address of the alternate signal stack of this thread, or
+    0 if there is none.
+    """
+    cdef stack_t ss
+    if sigaltstack(NULL, &ss) == -1:
+        raise RuntimeError(f"sigaltstack() failed; errno: {errno}")
+    return 0 if ss.ss_flags & SS_DISABLE else <size_t>ss.ss_sp
+
+
+def test_alt_stack_reuse():
+    """
+    Test that ``_setup_alt_stack()`` registers the same alternate signal
+    stack again after it was disabled, but that threads do not share it.
+
+    TESTS::
+
+        >>> from cysignals.tests import *
+        >>> test_alt_stack_reuse()
+
+    """
+    from threading import Thread
+    from .signals import _setup_alt_stack
+
+    def setup_twice(result):
+        cdef stack_t disable
+        disable.ss_sp = NULL
+        disable.ss_size = 1 << 16  # macOS checks this even for SS_DISABLE
+        disable.ss_flags = SS_DISABLE
+        for _ in range(2):
+            if sigaltstack(&disable, NULL) == -1:
+                raise RuntimeError(f"sigaltstack() failed; errno: {errno}")
+            _setup_alt_stack()
+            result.append(alt_stack_address())
+
+    main, other = [], []
+    setup_twice(main)
+    t = Thread(target=setup_twice, args=(other,))
+    t.start()
+    t.join()
+
+    assert 0 not in main + other, "alternate stack is not registered"
+    assert main[0] == main[1] and other[0] == other[1], "alternate stack is not reused"
+    assert main[0] != other[0], "alternate stack is shared between threads"

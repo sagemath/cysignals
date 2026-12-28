@@ -18,6 +18,7 @@ cxx = meson.get_compiler('cpp')
 
 is_windows = host_machine.system() == 'windows'
 is_cygwin = host_machine.system() == 'cygwin'
+is_emscripten = host_machine.system() == 'emscripten'
 is_msvc = cc.get_id() == 'msvc'
 is_mingw = cc.get_id() == 'gcc' and host_machine.system() == 'windows'
 
@@ -46,7 +47,11 @@ config.set('HAVE_WINDOWS_H', cc.has_header('windows.h') ? 1 : 0)
 config.set('HAVE_FORK', (cc.has_function('fork') and not is_mingw) ? 1 : 0)
 config.set('HAVE_KILL', cc.has_function('kill') ? 1 : 0)
 config.set('HAVE_SIGPROCMASK', cc.has_function('sigprocmask') ? 1 : 0)
-config.set('HAVE_SIGALTSTACK', cc.has_function('sigaltstack') ? 1 : 0)
+# Emscripten declares sigaltstack(), but calling it always fails
+config.set(
+    'HAVE_SIGALTSTACK',
+    (cc.has_function('sigaltstack') and not is_emscripten) ? 1 : 0,
+)
 config.set('HAVE_BACKTRACE', cc.has_function('backtrace') ? 1 : 0)
 
 # We add the "leal" instruction to reduce false positives in case some
@@ -132,7 +137,7 @@ config.set(
     ) ? 1 : 0,
 )
 
-if is_windows
+if is_windows or is_emscripten
     threads_dep = []
 else
     threads_dep = dependency('threads')

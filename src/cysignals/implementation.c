@@ -110,7 +110,7 @@ static sigset_t default_sigmask;
 static sigset_t sigmask_with_sigint;
 #endif
 
-#if !_WIN32
+#if !_WIN32 && !defined(__EMSCRIPTEN__)
 /* A trampoline to jump to after handling a signal. */
 static cyjmp_buf trampoline_setup;
 static sigjmp_buf trampoline;
@@ -395,7 +395,10 @@ static void cysigs_interrupt_handler(int sig)
             /* Jump back to sig_on() (the first one if there is a stack).
              * The signal number is encoded in the return value of sigsetjmp.
              * Do NOT call Python code from signal handler! */
-#if !_WIN32
+#if defined(__EMSCRIPTEN__)
+            /* No trampoline needed, see _sig_on_trampoline() */
+            cylongjmp(cysigs.env, sig);
+#elif !_WIN32
             siglongjmp(trampoline, sig);
 #endif
         }
@@ -451,7 +454,10 @@ static void cysigs_signal_handler(int sig)
         /* Jump back to sig_on() (the first one if there is a stack).
          * The signal number is encoded in the return value of sigsetjmp.
          * Do NOT call Python code from signal handler! */
-    #if !_WIN32
+    #if defined(__EMSCRIPTEN__)
+        /* No trampoline needed, see _sig_on_trampoline() */
+        cylongjmp(cysigs.env, sig);
+    #elif !_WIN32
         siglongjmp(trampoline, sig);
     #endif
     }
@@ -465,7 +471,7 @@ static void cysigs_signal_handler(int sig)
     }
 }
 
-#if !_WIN32
+#if !_WIN32 && !defined(__EMSCRIPTEN__)
 /* A trampoline to jump to after handling a signal.
  *
  * The jump to sig_on() uses cylongjmp(), which does not restore the
@@ -490,6 +496,12 @@ static void cysigs_signal_handler(int sig)
  * a lot of good ways to get code running on an arbitrary stack. In
  * fact, POSIX recommends threads in
  * http://pubs.opengroup.org/onlinepubs/009695299/functions/makecontext.html
+ *
+ * Emscripten has neither alternate signal stacks nor (by default)
+ * threads, but it does not need a trampoline either: signals are only
+ * emulated there, raise() and kill() simply call the handler on the
+ * normal stack and without changing the signal mask. The handlers can
+ * therefore cylongjmp() to sig_on() directly.
  */
 static void* _sig_on_trampoline(CYTHON_UNUSED void* dummy)
 {
@@ -675,7 +687,9 @@ static void setup_cysignals_handlers(void)
      * After setting up the trampoline, we reset the signal mask. */
     sigprocmask(SIG_BLOCK, &sa.sa_mask, &default_sigmask);
 #endif
+#if !defined(__EMSCRIPTEN__)
     setup_trampoline();
+#endif
 #if HAVE_SIGPROCMASK
     sigprocmask(SIG_SETMASK, &default_sigmask, &sigmask_with_sigint);
 #endif

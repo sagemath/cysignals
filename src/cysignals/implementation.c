@@ -530,21 +530,30 @@ static void setup_trampoline(void)
     int ret;
     pthread_t child;
     pthread_attr_t attr;
-    void* trampolinestack;
     size_t trampolinestacksize = 1 << 17;
+
+    /* We keep jumping to this stack after the thread has exited, so it
+     * must never be freed. Instead, repeated calls reuse it. This is
+     * safe because the thread of the previous call was joined and
+     * sig_on_count is 0 here, so nothing jumps to the old trampoline
+     * while we overwrite it. */
+    static void* trampolinestack = NULL;
 
 #ifdef PTHREAD_STACK_MIN
     if (trampolinestacksize < (size_t) PTHREAD_STACK_MIN)
         trampolinestacksize = PTHREAD_STACK_MIN;
 #endif
-    trampolinestack = malloc(trampolinestacksize + 4096);
-    if (!trampolinestack) {perror("cysignals malloc"); exit(1);}
+    if (!trampolinestack)
+    {
+        void* mem = malloc(trampolinestacksize + 4096);
+        if (!mem) {perror("cysignals malloc"); exit(1);}
 
-    /* Align trampolinestack on a multiple of 4096 bytes.
-     * This seems to be needed in particular on OS X. */
-    uintptr_t addr = (uintptr_t)trampolinestack;
-    addr = ((addr - 1) | 4095) + 1;
-    trampolinestack = (void*)addr;
+        /* Align trampolinestack on a multiple of 4096 bytes.
+         * This seems to be needed in particular on OS X. */
+        uintptr_t addr = (uintptr_t)mem;
+        addr = ((addr - 1) | 4095) + 1;
+        trampolinestack = (void*)addr;
+    }
 
     ret = pthread_attr_init(&attr);
     if (ret) {errno = ret; perror("cysignals pthread_attr_init"); exit(1);}
@@ -645,14 +654,20 @@ static void _sig_off_warning(const char* file, int line)
 static void setup_alt_stack(void)
 {
 #if HAVE_SIGALTSTACK
+    /* Alternate signal stacks are per thread, so each thread allocates
+     * its own stack once. Repeated calls only register it again, since
+     * other code or a fork() may have replaced or disabled it. */
+    static _Thread_local void* alt_stack = NULL;
+
     /* Space for the alternate signal stack. The size should be
      * of the form MINSIGSTKSZ + constant. The constant is chosen rather
      * ad hoc but sufficiently large. */
     stack_t ss;
     size_t stack_size = MINSIGSTKSZ + 5120 + BACKTRACELEN * sizeof(void*);
-    ss.ss_sp = malloc(stack_size);
+    if (alt_stack == NULL) alt_stack = malloc(stack_size);
+    if (alt_stack == NULL) {perror("cysignals malloc alt signal stack"); exit(1);}
+    ss.ss_sp = alt_stack;
     ss.ss_size = stack_size;
-    if (ss.ss_sp == NULL) {perror("cysignals malloc alt signal stack"); exit(1);}
     ss.ss_flags = 0;
     if (sigaltstack(&ss, NULL) == -1) {perror("cysignals sigaltstack"); exit(1);}
 #endif

@@ -34,6 +34,8 @@ foreach name, pyx : extensions
         continue
     endif
 
+    py.install_sources(pyx, subdir: 'cysignals')
+
     py.extension_module(
         name,
         pyx,
